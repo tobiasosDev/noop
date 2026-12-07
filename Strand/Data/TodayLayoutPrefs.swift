@@ -40,6 +40,13 @@ enum TodaySection: String, CaseIterable, Identifiable {
 
     var id: String { rawValue }
 
+    /// On an unfolded iPhone Duo, the sections that stay on the leading page with the header: the day's
+    /// verdict and the one action taken on it. Every other section moves to the trailing page, still in the
+    /// saved order. Layout only; nothing is persisted, so the Android twin has no counterpart.
+    var isDuoLeadingPage: Bool {
+        self == .hero || self == .liveSession
+    }
+
     /// The section's display label in the Arrange sheet — matches the Android `TodaySection.title`.
     var title: String {
         switch self {
