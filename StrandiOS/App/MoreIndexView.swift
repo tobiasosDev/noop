@@ -23,6 +23,7 @@ struct MoreIndexView: View {
 
     /// The header's search: a field under the title that filters every row of every group by name.
     @State private var searching = false
+    @Environment(\.duoSpread) private var duo
     @State private var query = ""
     @FocusState private var searchFocused: Bool
 
@@ -57,12 +58,15 @@ struct MoreIndexView: View {
                 }
                 searchFocused = searching
             }
-            // The avatar opens Settings, where the profile (and its photo) is edited.
-            NavigationLink(value: MoreDestination.settings) {
-                ProfileAvatarView(imageData: profile.avatarImageData, size: 42, placeholder: .disc)
+            // The avatar opens Settings, where the profile (and its photo) is edited. On an unfolded Duo the
+            // shell's side column carries the avatar, and Settings is a row on this index.
+            if !duo.isActive {
+                NavigationLink(value: MoreDestination.settings) {
+                    ProfileAvatarView(imageData: profile.avatarImageData, size: 42, placeholder: .disc)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(Text("Settings"))
             }
-            .buttonStyle(.plain)
-            .accessibilityLabel(Text("Settings"))
         }
         .padding(.bottom, 2)
     }

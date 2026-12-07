@@ -38,8 +38,106 @@ struct ScreenScaffold<Content: View, Trailing: View>: View {
     /// non-tab screen keep their exact prior scroll behaviour.
     @Environment(\.scrollToTopSignal) private var scrollToTopSignal
 
+    /// An unfolded iPhone Duo: the column splits into two pages at the screen's `DuoPageBreak()`.
+    @Environment(\.duoSpread) private var duo
+
     var body: some View {
         ScrollViewReader { proxy in
+        scrollArea
+        // The flat canvas, plus an optional full-bleed TOP backdrop (Today's day-cycle scene) drawn behind
+        // the scroll content — edge-to-edge under the status bar. The scene is CONFINED to the header+hero
+        // band (see SceneScreenBackground.height) so it fades out ABOVE the dashboard cards, which then sit
+        // on the opaque canvas and stay fully legible (2026-06-23: cards were "losing the data").
+        .background(alignment: .top) {
+            ZStack(alignment: .top) {
+                StrandPalette.surfaceBase
+                topBackground
+            }
+            .ignoresSafeArea()
+        }
+        .modifier(RefreshableIfNeeded(onRefresh: onRefresh))
+        #if os(macOS)
+        // The mac window toolbar's default vibrant material washed the top of the liquid day-of-sky WHITE
+        // (the scroll-under-titlebar blend). Hide it so the sky reads edge-to-edge and dark, like iOS.
+        .toolbarBackground(.hidden, for: .windowToolbar)
+        #endif
+        #if os(iOS)
+        // Scroll-to-top on an at-root tab re-tap (#198 follow-up). iOS-only: the tab shell is the only
+        // driver, and gating here keeps the two-param onChange off macOS 13. Inert until the signal moves.
+        .onChange(of: scrollToTopSignal) { _, _ in
+            withAnimation(.easeOut(duration: 0.35)) { proxy.scrollTo(screenScaffoldTopAnchorID, anchor: .top) }
+        }
+        #endif
+        }
+    }
+
+    /// The phone column, or on an unfolded Duo the two pages. Switching between them rebuilds the scroll
+    /// view, which only happens when the device is folded or unfolded.
+    @ViewBuilder private var scrollArea: some View {
+        #if os(iOS)
+        if duo.isActive, #available(iOS 18.0, *) {
+            spreadPages
+        } else {
+            singleColumn
+        }
+        #else
+        singleColumn
+        #endif
+    }
+
+    #if os(iOS)
+    /// The open Duo's two pages. Each scrolls by itself and carries the phone column's own margins, so a
+    /// card is laid out at the width it was designed for. A screen without a `DuoPageBreak()` keeps its
+    /// whole column on the leading page and leaves the trailing page to whatever its rows open.
+    @available(iOS 18.0, *)
+    private var spreadPages: some View {
+        Group(subviews: content()) { subviews in
+            let split = subviews.firstIndex { $0.containerValues.duoPageBreak }
+            DuoPages(duo: duo) {
+                spreadPage(scrollAnchor: true) {
+                    if title != nil || subtitle != nil { header }
+                    if let split {
+                        ForEach(subviews[..<split]) { $0 }
+                    } else {
+                        ForEach(subviews) { $0 }
+                    }
+                }
+            } trailing: {
+                if let split {
+                    spreadPage(scrollAnchor: false) {
+                        ForEach(subviews[subviews.index(after: split)...]) { $0 }
+                    }
+                } else {
+                    DuoEmptyPage()
+                }
+            }
+        }
+    }
+
+    /// One page of the spread: the phone column's stack, margins and horizontal-bounce fix. There is no
+    /// floating tab bar to clear (the rail holds the tabs), so the bottom room is a plain margin.
+    private func spreadPage<PageContent: View>(scrollAnchor: Bool,
+                                               @ViewBuilder _ pageContent: () -> PageContent) -> some View {
+        ScrollView {
+            if scrollAnchor {
+                Color.clear.frame(height: 0).id(screenScaffoldTopAnchorID)
+            }
+            Group {
+                if lazy {
+                    LazyVStack(alignment: .leading, spacing: NoopMetrics.gap) { pageContent() }
+                } else {
+                    VStack(alignment: .leading, spacing: NoopMetrics.gap) { pageContent() }
+                }
+            }
+            .padding(.horizontal, NoopMetrics.screenHPadding)
+            .padding(.top, 8)
+            .padding(.bottom, 32)
+        }
+        .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
+    }
+    #endif
+
+    private var singleColumn: some View {
         ScrollView {
             // Scroll-to-top anchor (#198 follow-up): a zero-height marker pinned above the content so an
             // at-root tab re-tap can bring the screen back to the very top. Layout-neutral.
@@ -74,31 +172,6 @@ struct ScreenScaffold<Content: View, Trailing: View>: View {
         // is width-capped), so the spurious horizontal rubber-band that caused the sideways drift is gone.
         .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
         #endif
-        // The flat canvas, plus an optional full-bleed TOP backdrop (Today's day-cycle scene) drawn behind
-        // the scroll content — edge-to-edge under the status bar. The scene is CONFINED to the header+hero
-        // band (see SceneScreenBackground.height) so it fades out ABOVE the dashboard cards, which then sit
-        // on the opaque canvas and stay fully legible (2026-06-23: cards were "losing the data").
-        .background(alignment: .top) {
-            ZStack(alignment: .top) {
-                StrandPalette.surfaceBase
-                topBackground
-            }
-            .ignoresSafeArea()
-        }
-        .modifier(RefreshableIfNeeded(onRefresh: onRefresh))
-        #if os(macOS)
-        // The mac window toolbar's default vibrant material washed the top of the liquid day-of-sky WHITE
-        // (the scroll-under-titlebar blend). Hide it so the sky reads edge-to-edge and dark, like iOS.
-        .toolbarBackground(.hidden, for: .windowToolbar)
-        #endif
-        #if os(iOS)
-        // Scroll-to-top on an at-root tab re-tap (#198 follow-up). iOS-only: the tab shell is the only
-        // driver, and gating here keeps the two-param onChange off macOS 13. Inert until the signal moves.
-        .onChange(of: scrollToTopSignal) { _, _ in
-            withAnimation(.easeOut(duration: 0.35)) { proxy.scrollTo(screenScaffoldTopAnchorID, anchor: .top) }
-        }
-        #endif
-        }
     }
 
     /// The header + content column. `lazy` swaps the eager `VStack` for a `LazyVStack` so a long

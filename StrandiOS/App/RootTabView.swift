@@ -135,6 +135,14 @@ struct RootTabView: View {
     /// floating bar through `noopHidesTabBar()`; the preference is collected here.
     @State private var tabBarHiddenByScreen = false
 
+    /// The unfolded iPhone Duo's book layout (`DuoSpread`), resolved from the window the shell is in.
+    /// Inactive on every other device and pose, which keeps the phone layout exactly as it was.
+    @State private var duo = DuoSpread.inactive
+    /// The side column's avatar opens Settings, as the Today header's does on the phone layout.
+    @State private var showSideSettings = false
+    @State private var unfoldCarry: UnfoldCarry?
+    @EnvironmentObject private var profile: ProfileStore
+
     var body: some View {
         // v2: the system tab bar is hidden on every tab (`tab(…)` below) and replaced by the floating
         // black-glass capsule of the v2 kit, drawn over the content with a fade beneath it. Selection
@@ -155,10 +163,31 @@ struct RootTabView: View {
             }
             moreTab(path: $tabPaths[4], scrollSignal: scrollTop[4]).tag(4)
         }
+        .background(NoopVisualStyle.canvas.ignoresSafeArea())
         .tint(StrandPalette.textPrimary)
         .onPreferenceChange(NoopTabBarHiddenKey.self) { tabBarHiddenByScreen = $0 }
+        // Unfolded Duo: the avatar, the strap and quick actions stand in the system's trailing column,
+        // above the system tab bar that Apple's own apps show there (see `tab(…)`).
+        .overlay {
+            if duo.isActive {
+                DuoSideControls(duo: duo,
+                                avatarData: profile.avatarImageData,
+                                quickActionsShown: duoQuickActionsShown,
+                                onAvatar: { withAnimation(Self.sheetEase) { showSideSettings = true } },
+                                onQuickActions: { router.requestQuickActions() },
+                                quickActions: { quickActionMenu(showsGrabber: false) })
+                    .transition(.opacity)
+            }
+        }
+        // Unfolded Duo: what the phone presents as a sheet opens on the trailing page, so nothing sits
+        // across the hinge. Above every tab, so it covers whatever that tab had open there.
+        .overlay(alignment: .topTrailing) {
+            if duo.isActive, let page = duoShellPage {
+                DuoShellPage(duo: duo, onClose: closeDuoShellPage) { page }
+            }
+        }
         .overlay(alignment: .bottom) {
-            if !tabBarHiddenByScreen {
+            if !tabBarHiddenByScreen && !duo.isActive {
                 ZStack(alignment: .bottom) {
                     NoopTabBarFade()
                     NoopFloatingTabBar(items: tabBarItems, selection: selectedTab) { tag in
@@ -173,6 +202,24 @@ struct RootTabView: View {
             }
         }
         .animation(.easeOut(duration: 0.2), value: tabBarHiddenByScreen)
+        // Reads the window the shell lives in. The Duo's pose changes the window, never this view's
+        // identity, so a fold or unfold only re-lays the same tabs out.
+        .background {
+            DuoWindowProbe { size, insets in
+                let resolved = DuoSpread.resolve(
+                    windowWidth: size.width, windowHeight: size.height,
+                    leadingInset: insets.left, trailingInset: insets.right,
+                    isPhone: UIDevice.current.userInterfaceIdiom == .phone)
+                guard resolved != duo else { return }
+                if resolved.isActive && !duo.isActive { carryShellScreenAcrossUnfold() }
+                duo = resolved
+            }
+            .allowsHitTesting(false)
+        }
+        // Settings opened from the side column stays open as a sheet when the Duo is folded.
+        .sheet(isPresented: phoneOnly($showSideSettings), onDismiss: restoreUnfoldCarry) {
+            sideSettingsScreen
+        }
         // Switching Coach off while STANDING on it leaves `selectedTab` pointing at a tag no tab claims
         // any more, which renders as an empty tab rather than as an error. Send that wearer to Today, and
         // only in that case, so a flip made from anywhere else does not move them.
@@ -205,8 +252,11 @@ struct RootTabView: View {
             // hierarchy's gestures, disable the added one" — exactly this requirement. `.none` disables
             // the subview hierarchy TOO, which on a pushed screen would take out scrolling, taps and the
             // interactive-pop itself: far worse than the bug being fixed.
+            //
+            // Off on an unfolded Duo: the system tab bar switches tabs there, and a flick on a page is a flick on
+            // that page.
             .simultaneousGesture(tabSwipeGesture,
-                                 including: tabPaths[selectedTab].isEmpty ? .all : .subviews)
+                                 including: tabPaths[selectedTab].isEmpty && !duo.isActive ? .all : .subviews)
         .task {
             await repo.refresh()
             // Backup & Sync: on-launch catch-up (see RootView). Detached + utility priority so a
@@ -219,20 +269,20 @@ struct RootTabView: View {
         // Quick-action sheet presents with the calm easing (~0.42s) per the README sheet spec —
         // the easing is applied where `quickAction` is set (see `presentQuickAction`), keeping the
         // animation scoped to the sheet rather than the whole shell.
-        .sheet(item: $quickAction) { action in
+        .sheet(item: phoneOnly($quickAction), onDismiss: restoreUnfoldCarry) { action in
             quickActionDestination(action)
         }
         // Live's "Manage devices" affordance (and any future cross-screen link to Devices) routes here:
         // present the Devices manager in its own nav stack, the same way the quick-action screens do.
-        .sheet(isPresented: $showDevices) {
+        .sheet(isPresented: phoneOnly($showDevices), onDismiss: restoreUnfoldCarry) {
             devicesScreen
         }
-        .sheet(isPresented: $showUpdatesInbox) {
+        .sheet(isPresented: phoneOnly($showUpdatesInbox), onDismiss: restoreUnfoldCarry) {
             UpdatesInboxView(onClose: { showUpdatesInbox = false })
         }
         // v5 pillar deep-links (Insights hub / Lab Book / fused record / Rhythm) present as a sheet in
         // their own nav stack — the same idiom the quick-action + Devices screens use on iPhone.
-        .sheet(item: $routedPillar) { dest in
+        .sheet(item: phoneOnly($routedPillar), onDismiss: restoreUnfoldCarry) { dest in
             pillarScreen(dest)
         }
         // Honour a router request: Devices keeps its dedicated sheet; the v5 pillars route through the
@@ -316,7 +366,7 @@ struct RootTabView: View {
                     .padding(.horizontal, 14)
                     // Clear the floating tab bar with the same constant every screen uses, or the
                     // session bar sits on top of the tab labels.
-                    .padding(.bottom, NoopMetrics.tabBarClearance)
+                    .padding(.bottom, duo.isActive ? 12 : NoopMetrics.tabBarClearance)
                     .transition(.move(edge: .bottom).combined(with: .opacity))
             }
         }
@@ -446,21 +496,7 @@ struct RootTabView: View {
     private func quickActionDestination(_ action: QuickAction) -> some View {
         switch action {
         case .menu:
-            QuickActionSheet(onPick: { picked in
-                // Swap the menu for the chosen destination on the next runloop so the sheet
-                // re-presents cleanly (avoids dismiss/re-present races). Calm easing on re-present.
-                quickAction = nil
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
-                    withAnimation(Self.sheetEase) { quickAction = picked }
-                }
-            }, onUpdates: {
-                // The Updates inbox is its own sheet (the same one Today's header bell opens), so the menu
-                // closes first and the inbox presents on the next runloop, like a picked destination.
-                quickAction = nil
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
-                    withAnimation(Self.sheetEase) { showUpdatesInbox = true }
-                }
-            })
+            quickActionMenu(showsGrabber: true)
             .presentationDetents([.height(476)])
             .presentationDragIndicator(.hidden)
             // v2 sheet surface; the sheet draws its own grab handle and close circle.
@@ -475,6 +511,108 @@ struct RootTabView: View {
         case .breathe:
             quickScreen(BreathingView())
         }
+    }
+
+    /// The quick-action menu: a sheet on the phone, a popover from the side column on an unfolded Duo.
+    private func quickActionMenu(showsGrabber: Bool) -> some View {
+        QuickActionSheet(onPick: { picked in
+            // Swap the menu for the chosen destination on the next runloop so the sheet
+            // re-presents cleanly (avoids dismiss/re-present races). Calm easing on re-present.
+            quickAction = nil
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
+                withAnimation(Self.sheetEase) { quickAction = picked }
+            }
+        }, onUpdates: {
+            // The Updates inbox is its own sheet (the same one Today's header bell opens), so the menu
+            // closes first and the inbox presents on the next runloop, like a picked destination.
+            quickAction = nil
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
+                withAnimation(Self.sheetEase) { showUpdatesInbox = true }
+            }
+        }, showsGrabber: showsGrabber)
+    }
+
+    // MARK: - Unfolded Duo presentations
+
+    /// A sheet binding that presents only on the phone layout. On an unfolded Duo the same state opens
+    /// on the trailing page (`duoShellPage`) instead, so folding or unfolding moves an open screen between
+    /// the two forms rather than closing it.
+    private func phoneOnly(_ binding: Binding<Bool>) -> Binding<Bool> {
+        duo.isActive ? .constant(false) : binding
+    }
+
+    private func phoneOnly<Item>(_ binding: Binding<Item?>) -> Binding<Item?> {
+        duo.isActive ? .constant(nil) : binding
+    }
+
+    /// The quick-action menu's popover in the side column. It reads the same state the phone's sheet does.
+    private var duoQuickActionsShown: Binding<Bool> {
+        Binding(
+            get: { quickAction == .menu },
+            set: { shown in if !shown && quickAction == .menu { quickAction = nil } }
+        )
+    }
+
+    /// What an unfolded Duo shows on its trailing page in place of a sheet, newest request first.
+    private var duoShellPage: AnyView? {
+        if let action = quickAction, action != .menu { return AnyView(quickActionDestination(action)) }
+        if let dest = routedPillar { return AnyView(pillarScreen(dest)) }
+        if showDevices { return AnyView(devicesScreen) }
+        if showUpdatesInbox { return AnyView(UpdatesInboxView(onClose: { showUpdatesInbox = false })) }
+        if showSideSettings { return AnyView(sideSettingsScreen) }
+        return nil
+    }
+
+    /// The screen a sheet held when the Duo was unfolded under it (see `carryShellScreenAcrossUnfold`).
+    struct UnfoldCarry {
+        var quickAction: QuickAction?
+        var routedPillar: NavRouter.Destination?
+        var devices = false
+        var updates = false
+        var settings = false
+    }
+
+    /// Unfolding with a sheet up swaps that sheet for the trailing page. Taking the sheet down writes a nil
+    /// into its binding on the way out, which would close the very screen the page is about to show, so
+    /// the open screen is noted here and put back once the sheet reports it has gone (`restoreUnfoldCarry`).
+    private func carryShellScreenAcrossUnfold() {
+        let carry = UnfoldCarry(quickAction: quickAction == .menu ? nil : quickAction,
+                                routedPillar: routedPillar, devices: showDevices,
+                                updates: showUpdatesInbox, settings: showSideSettings)
+        guard carry.quickAction != nil || carry.routedPillar != nil || carry.devices || carry.updates
+                || carry.settings else { return }
+        unfoldCarry = carry
+    }
+
+    /// Every shell sheet's `onDismiss`: on an unfolded Duo, reopen the carried screen on the trailing page.
+    private func restoreUnfoldCarry() {
+        guard duo.isActive, let carry = unfoldCarry else { return }
+        unfoldCarry = nil
+        if let action = carry.quickAction { quickAction = action }
+        if let pillar = carry.routedPillar { routedPillar = pillar }
+        if carry.devices { showDevices = true }
+        if carry.updates { showUpdatesInbox = true }
+        if carry.settings { showSideSettings = true }
+    }
+
+    /// Closes whatever `duoShellPage` shows, in the same order it picks.
+    private func closeDuoShellPage() {
+        withAnimation(Self.sheetEase) {
+            if let action = quickAction, action != .menu { quickAction = nil }
+            else if routedPillar != nil { routedPillar = nil }
+            else if showDevices { showDevices = false }
+            else if showUpdatesInbox { showUpdatesInbox = false }
+            else if showSideSettings { showSideSettings = false }
+        }
+    }
+
+    /// Settings opened from the side column's avatar, in the shared sheet chrome.
+    private var sideSettingsScreen: some View {
+        NavigationStack {
+            SettingsView()
+                .modifier(SheetScreenChrome { showSideSettings = false })
+        }
+        .noopSheetPresentation(largeFirst: true)
     }
 
     /// Wraps a routed quick-action screen in its own nav stack with the shared sheet chrome
@@ -507,24 +645,32 @@ struct RootTabView: View {
         // detail screens get their own nav bar + back button. The stack is bound to the tab's path so a
         // re-tap of the active tab can pop it to the root (#135/#198); the roots' first-hop links push
         // TabRoute values, registered here ONCE per stack (a double registration double-pushes, #38).
-        NavigationStack(path: path) {
+        NavigationStack(path: duo.isActive ? Self.duoLeadingPath(path) : path) {
             view
                 .background(StrandPalette.surfaceBase.ignoresSafeArea())
                 .toolbar(.hidden, for: .navigationBar)
                 .tabRouteDestinations()
         }
+        .environment(\.duoSpread, duo)
+        // Unfolded Duo: what the tab root opens appears on the trailing page instead of covering the root.
+        .overlay(alignment: .topTrailing) {
+            if duo.isActive && !path.wrappedValue.isEmpty {
+                DuoDetailPage(duo: duo, path: path) { $0.tabRouteDestinations() }
+            }
+        }
         // Drive this tab's root scroll-to-top on an at-root re-tap (#198 follow-up); read by ScreenScaffold
         // / LiquidTodayView inside. Only THIS tab's token changes on its reselect, so the others don't scroll.
         .environment(\.scrollToTopSignal, scrollSignal)
         .tabItem { Label(title, systemImage: icon) }
-        // v2: the floating bar replaces the system one.
-        .toolbar(.hidden, for: .tabBar)
+        // v2: the floating bar replaces the system one. An unfolded Duo shows the system bar instead,
+        // which stands upright in the trailing status column there, the way Apple's own apps place it.
+        .toolbar(duo.isActive ? .visible : .hidden, for: .tabBar)
     }
 
     // The "More" tab is the app's catch-all index (`MoreIndexView`): a strap summary hero and the
     // collapsible Insights / Body / Data / App groups, on the shared v2 page chrome.
     private func moreTab(path: Binding<NavigationPath>, scrollSignal: Int) -> some View {
-        NavigationStack(path: path) {
+        NavigationStack(path: duo.isActive ? Self.duoLeadingPath(path) : path) {
             MoreIndexView()
                 .background(StrandPalette.surfaceBase.ignoresSafeArea())
                 // The index draws its own large title, like the other tab roots.
@@ -536,18 +682,194 @@ struct RootTabView: View {
                 // backdrop; an opaque surfaceBase nav-bar band sat over it and clipped the top on scroll.
                 // A hidden bar background keeps it edge-to-edge. On the flat screens this is visually
                 // identical at rest — the destination's own surfaceBase background shows through the bar.
-                .navigationDestination(for: MoreDestination.self) { route in
-                    route.destination
-                        .background(StrandPalette.surfaceBase.ignoresSafeArea())
-                        .navigationBarTitleDisplayMode(.inline)
-                        .toolbarBackground(.hidden, for: .navigationBar)
-                }
+                .modifier(MoreDestinations())
+        }
+        .environment(\.duoSpread, duo)
+        // Unfolded Duo: a More row opens on the trailing page, the index stays where it is.
+        .overlay(alignment: .topTrailing) {
+            if duo.isActive && !path.wrappedValue.isEmpty {
+                DuoDetailPage(duo: duo, path: path) { $0.modifier(MoreDestinations()) }
+            }
         }
         // Scroll the More index to the top on an at-root re-tap (#198 follow-up); read by its ScreenScaffold.
         .environment(\.scrollToTopSignal, scrollSignal)
         .tabItem { Label("More", systemImage: "ellipsis") }
-        // v2: the floating bar replaces the system one.
-        .toolbar(.hidden, for: .tabBar)
+        // v2: the floating bar replaces the system one; an unfolded Duo shows the system bar (see `tab`).
+        .toolbar(duo.isActive ? .visible : .hidden, for: .tabBar)
+    }
+}
+
+extension RootTabView {
+    /// The leading page's stack on an unfolded Duo never pushes. A link on the tab root still appends its
+    /// value, and this hands the result to the tab's real path, which drives the trailing page
+    /// (`DuoDetailPage`). Folding swaps the real path back in, so whatever was open on the trailing page is
+    /// then pushed over the root, exactly where the phone layout would have it.
+    static func duoLeadingPath(_ path: Binding<NavigationPath>) -> Binding<NavigationPath> {
+        Binding(
+            get: { NavigationPath() },
+            set: { opened in
+                if !opened.isEmpty { path.wrappedValue = opened }
+            }
+        )
+    }
+}
+
+/// The More index's `MoreDestination` routes with their per-screen wrapper, registered once per stack.
+///
+/// #1027 — a pushed sky-scaffold screen (Live, Workouts, Health, …) draws a full-bleed backdrop; an opaque
+/// surfaceBase nav-bar band sat over it and clipped the top on scroll. A hidden bar background keeps it
+/// edge-to-edge. On the flat screens this is visually identical at rest — the destination's own surfaceBase
+/// background shows through the bar.
+private struct MoreDestinations: ViewModifier {
+    func body(content: Content) -> some View {
+        content.navigationDestination(for: MoreDestination.self) { route in
+            route.destination
+                .background(StrandPalette.surfaceBase.ignoresSafeArea())
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbarBackground(.hidden, for: .navigationBar)
+        }
+    }
+}
+
+/// The trailing page of an unfolded Duo while something is open on it: its own navigation stack, bound
+/// to the tab's path, laid over the root's trailing page. Popping the last screen closes it, which shows the
+/// root's own trailing page again. Screens in it are laid out as on a phone: they get no spread of their own.
+private struct DuoDetailPage<Routes: View>: View {
+    let duo: DuoSpread
+    @Binding var path: NavigationPath
+    let routes: (AnyView) -> Routes
+
+    var body: some View {
+        NavigationStack(path: $path) {
+            routes(AnyView(Color.clear.toolbar(.hidden, for: .navigationBar)))
+        }
+        .frame(width: duo.trailingPageWidth)
+        .background(NoopVisualStyle.canvas.ignoresSafeArea(edges: .vertical))
+        // As in `DuoShellPage`: keep the stack's ground out of the status column.
+        .mask { Rectangle().padding(.vertical, -120) }
+        .environment(\.duoSpread, .inactive)
+        .environment(\.horizontalSizeClass, .compact)
+        .transition(.move(edge: .trailing).combined(with: .opacity))
+    }
+}
+
+/// A screen the shell would present as a sheet on the phone, laid over an unfolded Duo's trailing page.
+///
+/// The page brings its own close circle. Inside a sheet the redesigned screens draw a back circle that
+/// dismisses it, but that circle only appears when the screen is presented, and here it is not, so without
+/// this row the page would have no way out.
+private struct DuoShellPage<Content: View>: View {
+    let duo: DuoSpread
+    let onClose: () -> Void
+    @ViewBuilder var content: () -> Content
+
+    var body: some View {
+        VStack(spacing: 0) {
+            HStack {
+                Spacer()
+                NoopCircleButton("x", size: 34, accessibilityLabel: "Close", action: onClose)
+            }
+            .padding(.horizontal, NoopMetrics.screenHPadding)
+            .padding(.top, 8)
+            content()
+        }
+            .frame(width: duo.trailingPageWidth)
+            .frame(maxHeight: .infinity)
+            // Vertical only: the status column beside the page keeps showing the controls and tab bar.
+            .background(NoopVisualStyle.canvas.ignoresSafeArea(edges: .vertical))
+            // A navigation stack runs on under the horizontal safe area, and its opaque ground covered the
+            // controls and the tab bar in the status column. End the page at its own trailing edge.
+            .mask { Rectangle().padding(.vertical, -120) }
+            .environment(\.duoSpread, .inactive)
+            .environment(\.horizontalSizeClass, .compact)
+            .transition(.move(edge: .trailing).combined(with: .opacity))
+    }
+}
+
+/// The unfolded Duo's controls in the system's trailing column, under the clock: the avatar, the strap
+/// and quick actions. The system tab bar stands in the same column below them, so every control of the
+/// open book sits on one edge and the two pages carry content only.
+///
+/// The column lies outside the safe area, so this view spans the whole window and places itself there.
+private enum DuoSideColumn {
+    /// The upright system tab bar's centre line, measured from the window's trailing edge (iOS 27.3).
+    static let tabBarAxisFromEdge: CGFloat = 48
+}
+
+private struct DuoSideControls<QuickActionsMenu: View>: View {
+    let duo: DuoSpread
+    let avatarData: Data?
+    @Binding var quickActionsShown: Bool
+    let onAvatar: () -> Void
+    let onQuickActions: () -> Void
+    let quickActions: () -> QuickActionsMenu
+
+    /// Clears the system clock and Wi-Fi glyph at the top of the column.
+    private var topClearance: CGFloat { 112 }
+
+    var body: some View {
+        HStack(spacing: 0) {
+            Spacer(minLength: 0)
+            VStack(spacing: 14) {
+                Button(action: onAvatar) {
+                    TodayV2Avatar(imageData: avatarData, size: 44)
+                }
+                .buttonStyle(LiquidPressStyle())
+                .accessibilityLabel("Profile and settings")
+                LiquidBatteryButton(compact: true)
+                NoopCircleButton("plus", size: 48, accessibilityLabel: "Quick actions", action: onQuickActions)
+                    // A popover beside the button, over the trailing page, rather than a sheet across the hinge.
+                    .popover(isPresented: $quickActionsShown, attachmentAnchor: .rect(.bounds),
+                             arrowEdge: .trailing) {
+                        quickActions()
+                            .frame(width: 360)
+                            .presentationCompactAdaptation(.popover)
+                            .presentationBackground { NoopSheetBackground() }
+                    }
+                Spacer(minLength: 0)
+            }
+            .padding(.top, topClearance)
+            // Centred on the system tab bar below, which keeps a fixed margin to the window edge rather
+            // than centring in the column: 48 pt from the edge to its middle.
+            .frame(width: DuoSideColumn.tabBarAxisFromEdge * 2)
+        }
+        .ignoresSafeArea()
+    }
+}
+
+/// Reports the size and safe-area insets of the window it is in, each time they change. The Duo's pose
+/// changes the window (466 x 678 pt closed, 951 x 669 open), so this is how the shell learns of a fold.
+private struct DuoWindowProbe: UIViewRepresentable {
+    var onChange: (CGSize, UIEdgeInsets) -> Void
+
+    func makeUIView(context: Context) -> ProbeView {
+        let view = ProbeView()
+        view.isUserInteractionEnabled = false
+        view.onChange = onChange
+        return view
+    }
+
+    func updateUIView(_ view: ProbeView, context: Context) {
+        view.onChange = onChange
+    }
+
+    final class ProbeView: UIView {
+        var onChange: ((CGSize, UIEdgeInsets) -> Void)?
+        private var reported: (size: CGSize, insets: UIEdgeInsets)?
+
+        override func didMoveToWindow() { super.didMoveToWindow(); report() }
+        override func layoutSubviews() { super.layoutSubviews(); report() }
+        override func safeAreaInsetsDidChange() { super.safeAreaInsetsDidChange(); report() }
+
+        private func report() {
+            guard let window else { return }
+            let size = window.bounds.size
+            let insets = window.safeAreaInsets
+            if let reported, reported.size == size, reported.insets == insets { return }
+            reported = (size, insets)
+            // Out of the layout pass: the shell's state change re-lays this view out.
+            DispatchQueue.main.async { [weak self] in self?.onChange?(size, insets) }
+        }
     }
 }
 
