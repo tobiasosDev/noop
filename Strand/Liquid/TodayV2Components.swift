@@ -54,12 +54,17 @@ struct TodayHeroPage: Identifiable {
 struct TodayHeroCarousel: View {
     let pages: [TodayHeroPage]
     var height: CGFloat = 396
+    /// The page in view, owned by the screen: folding or unfolding an iPhone Duo moves Today between its
+    /// phone column and its two pages, which builds this carousel anew, and the page must survive that.
+    /// Starts on `initialPageID`, the middle page, which is also the scroll's centre anchor.
+    @Binding var scrolledID: Int?
     /// The badge opens the scoring guide for that page.
     var onGuide: (TodayHeroPage.Kind) -> Void
 
-    /// The page in view. Starts on Charge, the middle page, which is also the scroll's centre anchor.
-    @State private var scrolledID: Int? = Self.initialPage.rawValue
     @State private var fallbackSelection = Self.initialPage.rawValue
+
+    /// The page a fresh Today opens on (Charge, or the DEBUG `--demo-hero-page` choice).
+    static var initialPageID: Int { initialPage.rawValue }
 
     private var selectedID: Int { scrolledID ?? fallbackSelection }
 
@@ -73,6 +78,7 @@ struct TodayHeroCarousel: View {
 
     @ViewBuilder private var pager: some View {
         if #available(iOS 17.0, macOS 14.0, *) {
+            ScrollViewReader { proxy in
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 11) {
                     ForEach(pages) { page in
@@ -91,9 +97,22 @@ struct TodayHeroCarousel: View {
             .contentMargins(.horizontal, NoopMetrics.screenHPadding, for: .scrollContent)
             .scrollTargetBehavior(.viewAligned)
             .scrollPosition(id: $scrolledID)
-            // Three equal pages: the centred offset is exactly the middle (Charge) page.
-            .defaultScrollAnchor(Self.initialAnchor)
+            // Three equal pages: leading, centre and trailing offsets are exactly Rest, Charge and Effort.
+            .defaultScrollAnchor(Self.anchor(for: selectedID))
+            // The first layout on an unfolded iPhone Duo, and any width change after it (folding, unfolding),
+            // left the pager on the trailing page while the dots named the selected one: the initial offset
+            // and the scroll-position binding disagreed. Scroll to the selected page once the new width has
+            // been laid out, so the page in view and the dots always say the same.
+            .onGeometryChange(for: CGFloat.self, of: { $0.size.width }) { _ in realign(proxy) }
+            // A pager first laid out while covered (a screen pushed over Today) lands wrong the same way.
+            .onAppear { realign(proxy) }
             .frame(height: height)
+            // A scroll view draws on past its frame into the horizontal safe areas. The closed iPhone Duo keeps
+            // a status column on its trailing edge, and a neighbour's peek slid in beneath the clock there.
+            // Stop the peek at the frame's sides; the frame spans the screen on every other iPhone, so nothing
+            // changes there. Vertically the mask leaves room for the cards' glow.
+            .mask { Rectangle().padding(.vertical, -60) }
+            }
         } else {
             // macOS 13: no scroll-target paging. The selected page stands alone; the dots switch it.
             if let page = pages.first(where: { $0.id == fallbackSelection }) ?? pages.first {
@@ -119,12 +138,20 @@ struct TodayHeroCarousel: View {
         return .charge
     }
 
-    /// The scroll anchor that lands on `initialPage` (three equal pages: leading, centre, trailing).
-    private static var initialAnchor: UnitPoint {
-        switch initialPage {
+    /// Scrolls the pager back onto the selected page once its layout has settled: right away for the
+    /// common case, and once more a beat later for a pager whose content was still being measured.
+    private func realign(_ proxy: ScrollViewProxy) {
+        let page = selectedID
+        DispatchQueue.main.async { proxy.scrollTo(page, anchor: .center) }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { proxy.scrollTo(page, anchor: .center) }
+    }
+
+    /// The scroll anchor that lands on a page (three equal pages: leading, centre, trailing).
+    private static func anchor(for pageID: Int) -> UnitPoint {
+        switch TodayHeroPage.Kind(rawValue: pageID) {
         case .rest: return .leading
-        case .charge: return .center
         case .effort: return .trailing
+        default: return .center
         }
     }
 

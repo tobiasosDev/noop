@@ -17,6 +17,8 @@ struct CoachView: View {
     /// K8: used by "Save to Journal" — saves the coach advice as a journal entry with the text
     /// in the notes field, so it appears alongside other journal entries in Insights.
     @EnvironmentObject var repo: Repository
+    /// An unfolded iPhone Duo: the conversation on the leading page, Coach settings on the trailing one.
+    @Environment(\.duoSpread) private var duo
 
     /// Draft text in the composer (the question being typed).
     /// K15: the composer draft is persisted to UserDefaults so it survives an app relaunch.
@@ -67,7 +69,7 @@ struct CoachView: View {
     private var suggestions: [String] { coach.suggestions }
 
     var body: some View {
-        screen
+        duoAwareScreen
         // macOS only. On iOS these actions live in Coach settings instead, because this bar is hidden for
         // a primary tab root and VISIBLE in the pillar sheet, so leaving them here would render nothing
         // on the Coach tab and a duplicate of the menu in the sheet. One control per platform, reachable
@@ -184,6 +186,24 @@ struct CoachView: View {
         #endif
     }
 
+    /// The phone screen, or on an unfolded Duo the phone screen on the leading page and Coach settings
+    /// (consent, instructions, brief, connection) open beside it, where the header's settings circle would
+    /// otherwise have presented them as a sheet.
+    @ViewBuilder private var duoAwareScreen: some View {
+        if duo.isActive {
+            DuoPages(duo: duo) {
+                screen
+            } trailing: {
+                CoachSettingsView()
+                    .environmentObject(coach)
+                    .environmentObject(repo)
+            }
+            .environment(\.duoSpread, .inactive)
+        } else {
+            screen
+        }
+    }
+
     @ViewBuilder private var screen: some View {
         if coach.isConfigured {
             chatScreen
@@ -203,8 +223,11 @@ struct CoachView: View {
         NoopScreenHeader("Coach") {
             providerPill
             // #2243: the way through to the coach settings (consent, instructions, brief, connection).
-            NoopCircleButton("sliders-horizontal", accessibilityLabel: "Coach settings") {
-                showSettings = true
+            // An unfolded Duo shows them open on the trailing page instead.
+            if !duo.isActive {
+                NoopCircleButton("sliders-horizontal", accessibilityLabel: "Coach settings") {
+                    showSettings = true
+                }
             }
         }
         .padding(.bottom, 4)

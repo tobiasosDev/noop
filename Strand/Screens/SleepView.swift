@@ -162,6 +162,8 @@ struct SleepView: View {
                 SleepWaitingSection(latestWakeTs: resolved.night.session.endTs,
                                     isLatest: nightOffset == 0,
                                     previousNight: previousNightSummary(resolved))
+                // Unfolded iPhone Duo: last night on the leading page, the analysis on the trailing one.
+                DuoPageBreak()
                 // #sleep-layout: the analytical cards render in the user's saved order minus the
                 // hidden set, below the pinned Rest hero. Reordered via the Arrange sheet.
                 ForEach(sleepVisibleSections) { section in

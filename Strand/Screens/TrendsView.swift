@@ -203,6 +203,8 @@ struct TrendsView: View {
                 // Week-in-review recap (#208) with prev/next week browsing (#710).
                 weeklyDigestCard
                 weekGridCard
+                // Unfolded iPhone Duo: this week on the leading page, the long view on the trailing one.
+                DuoPageBreak()
                 NoopSectionTitle("Over time", caption: windowLabel(recovery.effective))
                 rangeControl(recovery)
                 chargeHero(recovery)

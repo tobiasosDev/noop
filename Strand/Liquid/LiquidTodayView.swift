@@ -28,6 +28,11 @@ struct LiquidTodayView: View {
     // would re-render all of Today every second (the exact churn the LiveState leaves isolate). BLEManager
     // only publishes connect/discovery state, never HR. Injected at the app roots beside .environmentObject(model).
     @EnvironmentObject var ble: BLEManager
+    /// An unfolded iPhone Duo: Today becomes two pages and its header controls move to the shell's side
+    /// column.
+    @Environment(\.duoSpread) private var duo
+    /// The hero carousel's page, kept here so it survives the carousel being rebuilt on a fold or unfold.
+    @State private var heroPage: Int? = TodayHeroCarousel.initialPageID
 
     /// Shared with the real Today's card-customise editor so the two stay in sync.
     @AppStorage(DashboardCardPrefs.selectionKey) private var dashboardCardsRaw = ""
@@ -315,110 +320,7 @@ struct LiquidTodayView: View {
 
     var body: some View {
         ScrollViewReader { proxy in
-        ScrollView {
-            VStack(spacing: 0) {
-                // Zero-height scroll-to-top anchor (#198 follow-up): the target for an at-root Today re-tap.
-                Color.clear.frame(height: 0).id(Self.topAnchorID)
-                // Scroll-offset probe at the very top (before padding), so its minY in the scroll's
-                // coordinate space reads the top OVERSCROLL: ~0 at rest, positive as you pull down.
-                GeometryReader { g in
-                    Color.clear.preference(key: PullOffsetKey.self,
-                                           value: g.frame(in: .named(Self.pullSpace)).minY)
-                }
-                .frame(height: 0)
-
-                liquidRefreshIndicator   // grows in the revealed space; a ring filling with the pull
-
-                VStack(alignment: .leading, spacing: NoopMetrics.gap) {
-                    header
-                        .todayGutter()
-                    // The strain/illness early-warning banner, dropped in the liquid Home rewrite. Liquid is
-                    // the DEFAULT Today on both platforms (RootTabView.swift's liquidTodayEnabled = true,
-                    // RootView.swift likewise), so while this was unmounted a RAISED health alert had no
-                    // home-screen surface at all: it survived only as one push at the moment it fired
-                    // (IllnessNotifier.post) and as HeadsUpCard two taps deep in More → Health. Pinned ABOVE
-                    // the reorderable block — the same position classic TodayView uses on both platforms and
-                    // the same one Android pins it to (TodayScreen.kt) — so a warning cannot be reordered
-                    // below the fold. Renders nothing when model.healthAlert is nil.
-                    HealthAlertBanner()
-                        .todayGutter()
-                    // #105: the live "workout in progress" card, dropped in the liquid Home rewrite. Restored
-                    // here as the SAME leaf the classic TodayView renders (and Android's WorkoutInProgressCard),
-                    // pinned above the reorderable block so an active manual workout is immediately visible
-                    // and taps straight through to Live. Renders nothing when no workout is active.
-                    ActiveWorkoutIndicatorSection()
-                        .todayGutter()
-                    // #today-layout (parity with Android): every Today section — the Charge/Effort/Rest hero
-                    // and Start-session included — renders in the user's saved order. Reorder via the Arrange
-                    // sheet (the header's up/down button; native drag rows); the order persists under the
-                    // byte-identical "today.sectionOrder" key Android uses. A gated-off Start-session renders
-                    // nothing and keeps its slot in the saved order.
-                    ForEach(sectionOrder) { section in
-                        switch section {
-                        case .hero:
-                            // Full width: the carousel draws its own 20 pt content margins so the
-                            // neighbouring scores can peek in at the screen edges.
-                            heroCarousel
-                            if chargeLegacyRRGap { ChargeLegacyRRGapNote().todayGutter() }
-                        case .liveSession: if liveSessionsBeta { liveSessionStartRow.todayGutter() }
-                        case .synthesis: synthesisSection.todayGutter()
-                        case .keyMetrics: keyMetricsSection.todayGutter()
-                        case .workouts: lastWorkoutsSection.todayGutter()
-                        case .heartRate: heartRateSection.todayGutter()
-                        case .recoveryVitals: recoveryVitalsSection.todayGutter()
-                        case .yourCards: yourCardsSection.todayGutter()
-                        case .menstrualCycle:
-                            if selectedDayOffset == 0 { MenstrualCycleHomeCard().todayGutter() }
-                        // #656: the persistent journal widget (last-7-days strip + tap-through). Now a
-                        // reorderable section like the others — the Arrange sheet moves it. Today only;
-                        // the card self-hides when the reminder toggle is off (an empty branch renders
-                        // nothing yet keeps its slot). Twin of Android TodayScreen's JOURNAL arm.
-                        case .journal: if selectedDayOffset == 0 { JournalReminderCard().todayGutter() }
-                        // #today-hosted-cards: cards the user pulled in from the Trends/Sleep tabs, in the
-                        // order they arranged. Empty (renders nothing) until they add one in Customise.
-                        // Today-only, matching Android's addedCards section gate + the classic TodayView.
-                        case .addedCards: if selectedDayOffset == 0 { hostedCardsSection.todayGutter() }
-                        }
-                    }
-                    // Opt-in "looks like a workout?" suggestion, dropped in the liquid Home rewrite. Its
-                    // Settings toggle (PuffinExperiment.autoDetectWorkoutsKey) had no visible effect on the
-                    // DEFAULT screen: the card's only mount was classic TodayView, so a user could switch
-                    // auto-detect on and never be shown a single suggestion. Same position classic uses
-                    // (after the cards block, before Data Sources) and the same leaf Android renders.
-                    // Self-gates on the toggle AND on the detector finding an unsaved, un-dismissed window,
-                    // so it renders nothing by default.
-                    AutoWorkoutCard()
-                        .todayGutter()
-                    dataSourcesSection
-                        .todayGutter()
-                        .padding(.top, 10)
-                    Color.clear.frame(height: NoopMetrics.tabBarClearance) // floating tab-bar clearance
-                }
-                .padding(.top, 6)
-            }
-            #if os(macOS)
-            // Keep the phone-shaped column readable + centred on the wide mac detail pane. The sky is a
-            // ScrollView background (full-bleed), so constraining the content column here doesn't touch it.
-            .frame(maxWidth: 680)
-            .frame(maxWidth: .infinity)
-            #endif
-        }
-        .coordinateSpace(name: Self.pullSpace)
-        #if os(iOS)
-        // #697 parity: ScreenScaffold already stops a vertical scroll from drifting/bouncing the
-        // screen left-right on every other tab. Liquid Today runs its own ScrollView (not
-        // ScreenScaffold) and never got the fix, so it was the one screen left with the spurious
-        // horizontal rubber-band/swipe. `.basedOnSize` only permits horizontal bounce when content
-        // genuinely overflows the width (it does not here, the column is width-capped), so this
-        // brings Today's scroll behaviour in line with the rest of the app without touching the
-        // vertical pull-to-refresh gesture above.
-        .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
-        #endif
-        .onPreferenceChange(PullOffsetKey.self) { handlePull($0) }
-        #if os(iOS) && DEBUG
-        // DEBUG screenshot harness: `--demo-anchor top|center|bottom` starts the scroll there.
-        .modifier(DemoScrollAnchor())
-        #endif
+        todayScroll
         // The v2 ground: true black, a FIXED full-bleed backdrop behind the scroll content, edge-to-edge
         // under the status bar. A ScrollView background does not scroll with the content.
         .background(alignment: .top) {
@@ -502,6 +404,170 @@ struct LiquidTodayView: View {
         }
     }
 
+    // MARK: - Phone column / Duo pages
+
+    /// The phone column, or on an unfolded iPhone Duo two pages either side of the hinge (`DuoSpread`):
+    /// the day's verdict (header, alerts, the hero and Start session) on the leading page, everything that
+    /// explains it on the trailing one. Both are this ONE view, so the day, the loaded data and the sheets
+    /// stay shared; folding or unfolding only moves the sections between pages.
+    @ViewBuilder private var todayScroll: some View {
+        if duo.isActive {
+            DuoPages(duo: duo) {
+                pullScroll {
+                    VStack(alignment: .leading, spacing: NoopMetrics.gap) {
+                        pinnedTop
+                        ForEach(sectionOrder.filter(\.isDuoLeadingPage)) { section in
+                            sectionView(section)
+                        }
+                        Color.clear.frame(height: 20)
+                    }
+                }
+            } trailing: {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: NoopMetrics.gap) {
+                        ForEach(sectionOrder.filter { !$0.isDuoLeadingPage }) { section in
+                            sectionView(section)
+                        }
+                        trailingExtras
+                        Color.clear.frame(height: 20)
+                    }
+                    .padding(.top, 12)
+                }
+                #if os(iOS)
+                .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
+                #endif
+            }
+        } else {
+            pullScroll {
+                VStack(alignment: .leading, spacing: NoopMetrics.gap) {
+                    pinnedTop
+                    // #today-layout (parity with Android): every Today section — the Charge/Effort/Rest hero
+                    // and Start-session included — renders in the user's saved order. Reorder via the Arrange
+                    // sheet (the header's up/down button; native drag rows); the order persists under the
+                    // byte-identical "today.sectionOrder" key Android uses. A gated-off Start-session renders
+                    // nothing and keeps its slot in the saved order.
+                    ForEach(sectionOrder) { section in
+                        sectionView(section)
+                    }
+                    trailingExtras
+                    Color.clear.frame(height: NoopMetrics.tabBarClearance) // floating tab-bar clearance
+                }
+            }
+        }
+    }
+
+    /// The scroll view that owns the custom pull-to-refresh: its overscroll probe, the vessel indicator and
+    /// the top anchor a Today re-tap scrolls to. On an unfolded Duo it is the leading page's scroll.
+    private func pullScroll<Column: View>(@ViewBuilder _ column: () -> Column) -> some View {
+        ScrollView {
+            VStack(spacing: 0) {
+                // Zero-height scroll-to-top anchor (#198 follow-up): the target for an at-root Today re-tap.
+                Color.clear.frame(height: 0).id(Self.topAnchorID)
+                // Scroll-offset probe at the very top (before padding), so its minY in the scroll's
+                // coordinate space reads the top OVERSCROLL: ~0 at rest, positive as you pull down.
+                GeometryReader { g in
+                    Color.clear.preference(key: PullOffsetKey.self,
+                                           value: g.frame(in: .named(Self.pullSpace)).minY)
+                }
+                .frame(height: 0)
+
+                liquidRefreshIndicator   // grows in the revealed space; a ring filling with the pull
+
+                column()
+                    .padding(.top, 6)
+            }
+            #if os(macOS)
+            // Keep the phone-shaped column readable + centred on the wide mac detail pane. The sky is a
+            // ScrollView background (full-bleed), so constraining the content column here doesn't touch it.
+            .frame(maxWidth: 680)
+            .frame(maxWidth: .infinity)
+            #endif
+        }
+        .coordinateSpace(name: Self.pullSpace)
+        #if os(iOS)
+        // #697 parity: ScreenScaffold already stops a vertical scroll from drifting/bouncing the
+        // screen left-right on every other tab. Liquid Today runs its own ScrollView (not
+        // ScreenScaffold) and never got the fix, so it was the one screen left with the spurious
+        // horizontal rubber-band/swipe. `.basedOnSize` only permits horizontal bounce when content
+        // genuinely overflows the width (it does not here, the column is width-capped), so this
+        // brings Today's scroll behaviour in line with the rest of the app without touching the
+        // vertical pull-to-refresh gesture above.
+        .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
+        #endif
+        .onPreferenceChange(PullOffsetKey.self) { handlePull($0) }
+        #if os(iOS) && DEBUG
+        // DEBUG screenshot harness: `--demo-anchor top|center|bottom` starts the scroll there.
+        .modifier(DemoScrollAnchor())
+        #endif
+    }
+
+    /// The header and the two pinned cards that never take part in the saved section order.
+    @ViewBuilder private var pinnedTop: some View {
+        header
+            .todayGutter()
+        // The strain/illness early-warning banner, dropped in the liquid Home rewrite. Liquid is
+        // the DEFAULT Today on both platforms (RootTabView.swift's liquidTodayEnabled = true,
+        // RootView.swift likewise), so while this was unmounted a RAISED health alert had no
+        // home-screen surface at all: it survived only as one push at the moment it fired
+        // (IllnessNotifier.post) and as HeadsUpCard two taps deep in More → Health. Pinned ABOVE
+        // the reorderable block — the same position classic TodayView uses on both platforms and
+        // the same one Android pins it to (TodayScreen.kt) — so a warning cannot be reordered
+        // below the fold. Renders nothing when model.healthAlert is nil.
+        HealthAlertBanner()
+            .todayGutter()
+        // #105: the live "workout in progress" card, dropped in the liquid Home rewrite. Restored
+        // here as the SAME leaf the classic TodayView renders (and Android's WorkoutInProgressCard),
+        // pinned above the reorderable block so an active manual workout is immediately visible
+        // and taps straight through to Live. Renders nothing when no workout is active.
+        ActiveWorkoutIndicatorSection()
+            .todayGutter()
+    }
+
+    /// One saved Today section.
+    @ViewBuilder private func sectionView(_ section: TodaySection) -> some View {
+        switch section {
+        case .hero:
+            // Full width: the carousel draws its own 20 pt content margins so the
+            // neighbouring scores can peek in at the screen edges.
+            heroCarousel
+            if chargeLegacyRRGap { ChargeLegacyRRGapNote().todayGutter() }
+        case .liveSession: if liveSessionsBeta { liveSessionStartRow.todayGutter() }
+        case .synthesis: synthesisSection.todayGutter()
+        case .keyMetrics: keyMetricsSection.todayGutter()
+        case .workouts: lastWorkoutsSection.todayGutter()
+        case .heartRate: heartRateSection.todayGutter()
+        case .recoveryVitals: recoveryVitalsSection.todayGutter()
+        case .yourCards: yourCardsSection.todayGutter()
+        case .menstrualCycle:
+            if selectedDayOffset == 0 { MenstrualCycleHomeCard().todayGutter() }
+        // #656: the persistent journal widget (last-7-days strip + tap-through). Now a
+        // reorderable section like the others — the Arrange sheet moves it. Today only;
+        // the card self-hides when the reminder toggle is off (an empty branch renders
+        // nothing yet keeps its slot). Twin of Android TodayScreen's JOURNAL arm.
+        case .journal: if selectedDayOffset == 0 { JournalReminderCard().todayGutter() }
+        // #today-hosted-cards: cards the user pulled in from the Trends/Sleep tabs, in the
+        // order they arranged. Empty (renders nothing) until they add one in Customise.
+        // Today-only, matching Android's addedCards section gate + the classic TodayView.
+        case .addedCards: if selectedDayOffset == 0 { hostedCardsSection.todayGutter() }
+        }
+    }
+
+    /// The suggestion and data-sources cards that close the column after the saved sections.
+    @ViewBuilder private var trailingExtras: some View {
+        // Opt-in "looks like a workout?" suggestion, dropped in the liquid Home rewrite. Its
+        // Settings toggle (PuffinExperiment.autoDetectWorkoutsKey) had no visible effect on the
+        // DEFAULT screen: the card's only mount was classic TodayView, so a user could switch
+        // auto-detect on and never be shown a single suggestion. Same position classic uses
+        // (after the cards block, before Data Sources) and the same leaf Android renders.
+        // Self-gates on the toggle AND on the detector finding an unsaved, un-dismissed window,
+        // so it renders nothing by default.
+        AutoWorkoutCard()
+            .todayGutter()
+        dataSourcesSection
+            .todayGutter()
+            .padding(.top, 10)
+    }
+
     // MARK: - Liquid pull-to-refresh
 
     static let pullSpace = "liqTodayScroll"
@@ -560,11 +626,14 @@ struct LiquidTodayView: View {
     private var header: some View {
         HStack(spacing: 12) {
             // Profile photo (the one set in Settings) → opens Settings, matching the classic Today.
-            Button { showSettings = true } label: {
-                TodayV2Avatar(imageData: profile.avatarImageData)
+            // On an unfolded Duo the avatar, the strap pill and quick actions live in the shell's side column.
+            if !duo.isActive {
+                Button { showSettings = true } label: {
+                    TodayV2Avatar(imageData: profile.avatarImageData)
+                }
+                .buttonStyle(LiquidPressStyle())
+                .accessibilityLabel("Profile and settings")
             }
-            .buttonStyle(LiquidPressStyle())
-            .accessibilityLabel("Profile and settings")
             Button { showDayPicker = true } label: {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(verbatim: headerTitle)
@@ -592,9 +661,12 @@ struct LiquidTodayView: View {
                     .frame(minWidth: 320, minHeight: 360)
                     .liquidPopoverAdaptation()
             }
-            LiquidBatteryButton()
-            LiquidAddButton()
+            if !duo.isActive {
+                LiquidBatteryButton()
+                LiquidAddButton()
+            }
         }
+        .frame(minHeight: 42)
         // The kit's 18 pt between header and hero, less the column's 12 pt gap.
         .padding(.bottom, 6)
     }
@@ -645,7 +717,7 @@ struct LiquidTodayView: View {
     // MARK: - Hero carousel (Rest · Charge · Effort)
 
     private var heroCarousel: some View {
-        TodayHeroCarousel(pages: [restPage, chargePage, effortPage]) { kind in
+        TodayHeroCarousel(pages: [restPage, chargePage, effortPage], scrolledID: $heroPage) { kind in
             switch kind {
             case .charge: guideSection = .charge
             case .effort: guideSection = .effort
@@ -1467,11 +1539,14 @@ struct LiquidTodayView: View {
                                  spark: keyMetricsDetailed ? key.map { windowedSpark($0) } : nil,
                                  showsSparkSlot: keyMetricsDetailed,
                                  surfaceOpacity: cardOpacity)
-        // #430 parity: tap -> the metric's trend detail (the same Explore dossier its MetricRow pushes,
-        // closure-based NavigationLink per #38). A metric with no catalog entry stays inert.
+        // #430 parity: tap -> the metric's trend detail (the same Explore dossier its MetricRow pushes). A
+        // metric with no catalog entry stays inert. A VALUE link, like the dashboard cards' `cardLink`: it
+        // lands in the tab's path, so a Today re-tap pops it (#198) and an unfolded Duo opens it on the
+        // trailing page. `.metricSourced` resolves the exact (key, source) pair, the combined steps source
+        // included, through the stack's one `tabRouteDestinations()` registration (#38).
         return Group {
             if let metric = detailMetric ?? key.flatMap({ Self.catalogMetricByKey[$0] }) {
-                NavigationLink { MetricDetailView(metric: metric) } label: { tile }
+                NavigationLink(value: TabRoute.metricSourced(key: metric.key, source: metric.source)) { tile }
                     .buttonStyle(LiquidPressStyle())
             } else {
                 tile
@@ -2735,9 +2810,11 @@ extension LiquidTodayView {
 /// Active-device battery ring: the strap's charge under an active strap, the ring's own under an active
 /// ring. At sync start it briefly expands within the trailing control row, then settles into an in-place
 /// spinner; the layered header keeps either state from moving the Today content. Tap → Devices.
-private struct LiquidBatteryButton: View {
+struct LiquidBatteryButton: View {
     @EnvironmentObject var live: LiveState
     @EnvironmentObject var router: NavRouter
+    /// The side-column form on an unfolded iPhone Duo: the ring in a circle, its reading underneath.
+    var compact = false
 
     /// Debounced by `debouncedSyncSignal` below, so a per-chunk `backfilling` gap cannot flash the
     /// indicator back to the battery reading in the middle of one logical sync.
@@ -2797,7 +2874,7 @@ private struct LiquidBatteryButton: View {
         if case .notActiveDevice = batteryDisplay {
             EmptyView()
         } else {
-            Button { router.openDevices() } label: { pill }
+            Button { router.openDevices() } label: { if compact { columnBadge } else { pill } }
                 .buttonStyle(LiquidPressStyle())
                 .accessibilityLabel(batteryAccessibility)
                 .debouncedSyncSignal(syncingRaw, into: $syncing)
@@ -2843,6 +2920,34 @@ private struct LiquidBatteryButton: View {
         .background(Capsule(style: .continuous).fill(NoopVisualStyle.inset))
         .overlay(Capsule(style: .continuous).strokeBorder(NoopVisualStyle.border, lineWidth: 1))
         .contentShape(Capsule())
+    }
+
+    /// The side-column form: the same ring and reading as `pill`, stacked to fit the narrow column.
+    private var columnBadge: some View {
+        VStack(spacing: 5) {
+            TodayStrapRing(fraction: ringFraction, tint: ringTint, spinning: syncing)
+                .frame(width: 46, height: 46)
+                .background(Circle().fill(NoopVisualStyle.inset))
+                .overlay(Circle().strokeBorder(NoopVisualStyle.border, lineWidth: 1))
+            Group {
+                if syncing {
+                    Text(syncChunks > 0 ? "\(syncChunks)" : String(localized: "Syncing"))
+                        .monospacedDigit()
+                } else {
+                    switch batteryDisplay {
+                    case .charge(let percent, _, _): Text(verbatim: "\(Int(percent.rounded()))%")
+                    case .pending: Text(verbatim: "…")
+                    case .offline, .notActiveDevice: Text("Offline")
+                    }
+                }
+            }
+            .font(StrandFont.book(11, relativeTo: .caption2))
+            .foregroundStyle(StrandPalette.textSecondary)
+            .lineLimit(1)
+            .minimumScaleFactor(0.75)
+        }
+        .frame(width: 72)
+        .contentShape(Rectangle())
     }
 
     private var ringFraction: Double? {

@@ -18,6 +18,8 @@ struct QuickActionSheet: View {
     /// Opens the Updates inbox. nil hides the row, so the sheet never offers a destination the host
     /// cannot reach.
     var onUpdates: (() -> Void)? = nil
+    /// False in the popover an unfolded iPhone Duo shows from its side column: a popover is not dragged away.
+    var showsGrabber = true
 
     @Environment(\.dismiss) private var dismiss
     @EnvironmentObject private var live: LiveState
@@ -29,11 +31,13 @@ struct QuickActionSheet: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            Capsule()
-                .fill(Color.white.opacity(0.22))
-                .frame(width: 38, height: 5)
-                .padding(.top, 9)
-                .accessibilityHidden(true)
+            if showsGrabber {
+                Capsule()
+                    .fill(Color.white.opacity(0.22))
+                    .frame(width: 38, height: 5)
+                    .padding(.top, 9)
+                    .accessibilityHidden(true)
+            }
 
             HStack {
                 NoopOverline("QUICK ACTIONS")
